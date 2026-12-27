@@ -1,0 +1,111 @@
+name: Build Opensky Intel DMG (unofficial development build)
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-intel.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-intel:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      CI: 'true'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - name: Checkout pinned upstream source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: saadkamal/opensky
+          ref: '84b73fba3e4b82ebfff777848c0716fd1aa8a20d'
+          persist-credentials: false
+      - name: Set up Node.js 24 for native Intel
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+          architecture: x64
+      - name: Check runner and source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(node -p 'process.arch')" = x64
+          test "$(git rev-parse HEAD)" = '84b73fba3e4b82ebfff777848c0716fd1aa8a20d'
+          sw_vers
+          xcodebuild -version
+          cmake --version
+          node --version
+          npm --version
+          node scripts/check-lockfile.js
+      - name: Install pinned dependencies without install hooks
+        run: npm ci --ignore-scripts
+      - name: Review dependencies and run upstream offline checks
+        run: |
+          npm run audit:deps
+          npm run check
+      - name: Build native Whisper and llama servers
+        run: |
+          npm run servers
+          lipo -verify_arch x86_64 vendor/whisper/mac-x64/whisper-server
+          lipo -verify_arch x86_64 vendor/llama/mac-x64/llama-server
+      - name: Build ad-hoc signed Intel DMG
+        run: |
+          npx --no-install electron-builder --mac dmg --x64 --publish never --config.appId=app.opensky.desktop.intelbuild --config.mac.identity=- --config.mac.notarize=false --config.mac.extendInfo.CFBundleDisplayName="Opensky Intel" --config.artifactName=Opensky-Intel-x64.dmg
+      - name: Verify disk image and installed app architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p deliverable
+          test -f dist/Opensky-Intel-x64.dmg
+          dmg="$PWD/dist/Opensky-Intel-x64.dmg"
+          hdiutil verify "$dmg"
+          mountpoint="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"
+          trap 'hdiutil detach "$mountpoint" >/dev/null 2>&1 || true; rmdir "$mountpoint" 2>/dev/null || true' EXIT
+          app="$mountpoint/Opensky.app"
+          test -d "$app"
+          test "$(defaults read "$app/Contents/Info.plist" CFBundleIdentifier)" = app.opensky.desktop.intelbuild
+          lipo -verify_arch x86_64 "$app/Contents/MacOS/Opensky"
+          lipo -verify_arch x86_64 "$app/Contents/Resources/whisper/whisper-server"
+          lipo -verify_arch x86_64 "$app/Contents/Resources/llama/llama-server"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          export APP_TO_CHECK="$app"
+          python3 - <<'PY' > deliverable/ARCHITECTURES.txt
+          import os, subprocess, pathlib
+          root = pathlib.Path(os.environ["APP_TO_CHECK"])
+          magic = {bytes.fromhex(s) for s in ("feedface","cefaedfe","feedfacf","cffaedfe","cafebabe","bebafeca","cafebabf","bfbafeca")}
+          checked = 0
+          for path in sorted(root.rglob("*")):
+              if path.is_symlink() or not path.is_file():
+                  continue
+              with path.open("rb") as f:
+                  header = f.read(4)
+              if header not in magic:
+                  continue
+              kind = subprocess.check_output(["file", "-b", str(path)], text=True)
+              if "Mach-O" not in kind:
+                  continue
+              archs = subprocess.check_output(["lipo","-archs",str(path)],text=True).strip()
+              print(f"{path.relative_to(root)}: {archs}")
+              if "x86_64" not in archs.split():
+                  raise SystemExit(f"Non-Intel Mach-O in package: {path}")
+              checked += 1
+          if checked < 4:
+              raise SystemExit("Architecture check did not find enough Mach-O files")
+          print(f"Verified {checked} Mach-O files with an x86_64 slice.")
+          PY
+          cat deliverable/ARCHITECTURES.txt
+          cp "$dmg" deliverable/
+          cp LICENSE deliverable/UPSTREAM_LICENSE.txt
+          git rev-parse HEAD > deliverable/UPSTREAM_COMMIT.txt
+          printf '%s\n' 'Unofficial ad-hoc signed development build; not publisher-notarized. UI/Accessibility/Screen Recording/Microphone behavior is not verified. Test without credentials and with limited permissions.' > deliverable/BUILD_NOTES.txt
+          (cd deliverable && shasum -a 256 Opensky-Intel-x64.dmg > SHA256SUMS.txt)
+      - name: Upload verified install image and records
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Opensky-Intel-x64-DMG
+          path: deliverable/
+          if-no-files-found: error
+          retention-days: 14
