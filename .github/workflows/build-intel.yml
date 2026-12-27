@@ -64,12 +64,19 @@ jobs:
             vendor/whisper/mac-x64
             vendor/llama/mac-x64
           key: opensky-macos26-intel-84b73fba3e4b82ebfff777848c0716fd1aa8a20d-native-v1
-      - name: Run upstream offline checks with one test worker
-        run: npm run check -- --test-concurrency=1
+      - name: Run full upstream offline checks (report result)
+        id: offline-tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run check -- --test-concurrency=2 2>&1 | tee "$RUNNER_TEMP/opensky-tests.log"
       - name: Build ad-hoc signed Intel DMG
         run: |
           npx --no-install electron-builder --mac dmg --x64 --publish never --config.appId=app.opensky.desktop.intelbuild --config.mac.identity=- --config.mac.notarize=false --config.mac.extendInfo.CFBundleDisplayName="Opensky Intel" --config.artifactName=Opensky-Intel-x64.dmg
       - name: Verify disk image and installed app architecture
+        env:
+          OFFLINE_TEST_STATUS: ${{ steps.offline-tests.outcome }}
         shell: bash
         run: |
           set -euo pipefail
@@ -117,6 +124,8 @@ jobs:
           cp LICENSE deliverable/UPSTREAM_LICENSE.txt
           git rev-parse HEAD > deliverable/UPSTREAM_COMMIT.txt
           printf '%s\n' 'Unofficial ad-hoc signed development build; not publisher-notarized. UI/Accessibility/Screen Recording/Microphone behavior is not verified. Test without credentials and with limited permissions.' > deliverable/BUILD_NOTES.txt
+          printf 'Full offline test outcome: %s\n' "$OFFLINE_TEST_STATUS" >> deliverable/BUILD_NOTES.txt
+          cp "$RUNNER_TEMP/opensky-tests.log" deliverable/OFFLINE_TESTS.txt
           (cd deliverable && shasum -a 256 Opensky-Intel-x64.dmg > SHA256SUMS.txt)
       - name: Upload verified install image and records
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -125,3 +134,8 @@ jobs:
           path: deliverable/
           if-no-files-found: error
           retention-days: 14
+      - name: Enforce test outcome after retaining development package
+        if: steps.offline-tests.outcome != 'success'
+        run: |
+          echo "::error::Full offline tests did not pass; the retained DMG is an experimental development package, not a passing release."
+          exit 1
