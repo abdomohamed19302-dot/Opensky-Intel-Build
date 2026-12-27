@@ -41,10 +41,8 @@ jobs:
           node scripts/check-lockfile.js
       - name: Install pinned dependencies without install hooks
         run: npm ci --ignore-scripts
-      - name: Review dependencies and run upstream offline checks
-        run: |
-          npm run audit:deps
-          npm run check
+      - name: Review dependencies
+        run: npm run audit:deps
       - name: Restore native server build cache
         id: native-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -66,6 +64,8 @@ jobs:
             vendor/whisper/mac-x64
             vendor/llama/mac-x64
           key: opensky-macos26-intel-84b73fba3e4b82ebfff777848c0716fd1aa8a20d-native-v1
+      - name: Run upstream offline checks with one test worker
+        run: npm run check -- --test-concurrency=1
       - name: Build ad-hoc signed Intel DMG
         run: |
           npx --no-install electron-builder --mac dmg --x64 --publish never --config.appId=app.opensky.desktop.intelbuild --config.mac.identity=- --config.mac.notarize=false --config.mac.extendInfo.CFBundleDisplayName="Opensky Intel" --config.artifactName=Opensky-Intel-x64.dmg
